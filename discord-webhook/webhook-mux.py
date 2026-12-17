@@ -21,7 +21,9 @@ DISCORD_WEBHOOKS = {
     "minecraft": os.getenv("DISCORD_JORDANIA_WEBHOOK_URL"),
     "copyparty": os.getenv("DISCORD_COPYPARTY_WEBHOOK_URL"),
     "plex": os.getenv("DISCORD_PLEX_WEBHOOK_URL"),
-    "nginx": os.getenv("DISCORD_NGINX_WEBHOOK_URL"),
+    # The variable keeps its name from when nginx was the proxy. Renaming it
+    # means editing .env on the host.
+    "proxy": os.getenv("DISCORD_NGINX_WEBHOOK_URL"),
     "infra": os.getenv("DISCORD_INFRA_WEBHOOK_URL"),
 }
 
@@ -47,10 +49,11 @@ def humanize_alertname(alertname):
 
 def send_discord_message(service, title, message, color=0x00FF00):
     """Send a formatted message to the appropriate Discord webhook"""
-    # Route nginx security alerts to nginx webhook
-    if service.startswith("nginx") or service == "nginx":
-        webhook_url = DISCORD_WEBHOOKS.get("nginx")
-        logger.info(f"Routing nginx alert to nginx webhook: {service}")
+    # Reverse proxy security alerts (caddy-cloudflared, caddy-tailscale,
+    # caddy-suspicious) share one webhook.
+    if service.startswith("caddy"):
+        webhook_url = DISCORD_WEBHOOKS.get("proxy")
+        logger.info(f"Routing proxy alert to proxy webhook: {service}")
     else:
         webhook_url = DISCORD_WEBHOOKS.get(service)
 
