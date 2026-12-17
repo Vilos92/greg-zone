@@ -26,23 +26,21 @@ services:
       - infrastructure
       - tailscale
 
-  nginx-tailscale:
-    image: nginx:alpine
-    container_name: nginx-tailscale
+  # Reverse proxy for the tailnet. It needs no depends_on list: Caddy resolves
+  # an upstream when a request arrives, so it starts without them and follows a
+  # recreated container to its new address.
+  caddy-tailscale:
+    image: caddy:2-alpine
+    container_name: caddy-tailscale
     volumes:
-      - './nginx/nginx-tailscale.conf:/etc/nginx/nginx.conf:ro'
-      - './nginx/auth:/etc/nginx/auth:ro'
-      - './nginx/index.html:/usr/share/nginx/html/index.html:ro'
+      - './caddy/Caddyfile.tailscale:/etc/caddy/Caddyfile:ro'
+      - './caddy/index.html:/srv/index.html:ro'
+    # Caddy stores nothing here without TLS. The image declares both paths as
+    # volumes, so without these every recreate leaves two anonymous volumes.
+    tmpfs:
+      - /data
+      - /config
     restart: unless-stopped
-    depends_on:
-      - copyparty
-      - freshrss
-      - kiwix
-      - prowlarr
-      - prometheus
-      - grafana
-      - hermes
-      - woodpecker-server
     logging:
       options:
         max-size: '10m'
@@ -54,7 +52,7 @@ services:
     container_name: cloudflared
     restart: unless-stopped
     depends_on:
-      - nginx-cloudflared
+      - caddy-cloudflared
     command: tunnel --no-autoupdate run --token ${COPYPARTY_CLOUDFLARED_TOKEN}
     logging:
       options:
@@ -63,21 +61,21 @@ services:
     networks:
       - cloudflare
 
-  nginx-cloudflared:
-    image: nginx:alpine
-    container_name: nginx-cloudflared
+  # Public reverse proxy behind the Cloudflare tunnel.
+  caddy-cloudflared:
+    image: caddy:2-alpine
+    container_name: caddy-cloudflared
     ports:
       - '9847:80'
     volumes:
-      - './nginx/nginx-cloudflare.conf:/etc/nginx/nginx.conf:ro'
-      - './nginx/cloudflare-ips.conf:/etc/nginx/cloudflare-ips.conf:ro'
-      - './nginx/auth:/etc/nginx/auth:ro'
+      - './caddy/Caddyfile.cloudflare:/etc/caddy/Caddyfile:ro'
+      - './caddy/auth:/etc/caddy/auth:ro'
+    # Caddy stores nothing here without TLS. The image declares both paths as
+    # volumes, so without these every recreate leaves two anonymous volumes.
+    tmpfs:
+      - /data
+      - /config
     restart: unless-stopped
-    depends_on:
-      - copyparty
-      - freshrss
-      - kiwix
-      - woodpecker-server
     logging:
       options:
         max-size: '10m'
@@ -85,6 +83,11 @@ services:
     networks:
       cloudflare:
         ipv4_address: 172.19.0.10
+        # The tunnel's ingress rules live in the Cloudflare dashboard and still
+        # send traffic to http://nginx-cloudflared:80. Remove this alias once
+        # they name caddy-cloudflared.
+        aliases:
+          - nginx-cloudflared
 
   # Tailscale container for exit node routing (e.g., Mullvad VPN)
   # Transmission routes all traffic through this exit node
@@ -292,7 +295,7 @@ services:
   prowlarr:
     image: lscr.io/linuxserver/prowlarr:latest
     container_name: prowlarr
-    # Tailscale-only access via nginx-tailscale reverse proxy
+    # Tailscale-only access via caddy-tailscale reverse proxy
     logging:
       options:
         max-size: '10m'
@@ -487,7 +490,7 @@ services:
       - infra-redis
     restart: unless-stopped
 
-  # Services alert monitor (nginx, copyparty, freshrss, kiwix)
+  # Services alert monitor (Caddy access logs, copyparty activity)
   services-alert-monitor:
     build:
       context: ./alert-monitors
@@ -793,12 +796,12 @@ services:
 
   # Woodpecker CI — one instance serving any of Greg's GitHub repos (per-repo
   # opt-in from the UI). UI is Tailscale-only (http://greg-zone:9011 via
-  # nginx-tailscale); GitHub webhooks reach it publicly through the Cloudflare
-  # tunnel, which forwards only /api/hook (see nginx-cloudflare.conf).
+  # caddy-tailscale). GitHub webhooks reach it publicly through the Cloudflare
+  # tunnel, which forwards only /api/hook (see caddy/Caddyfile.cloudflare).
   # GitHub connection is a classic OAuth app (GitHub Apps are unsupported by
   # Woodpecker); callback URL must be http://greg-zone:9011/authorize.
   # The gRPC port binds only to loopback for the native macOS release agent.
-  # nginx proxies the UI; no public host port is exposed.
+  # Caddy proxies the UI. No public host port is exposed.
   woodpecker-server:
     image: woodpeckerci/woodpecker-server:v3.17.0
     container_name: woodpecker-server
