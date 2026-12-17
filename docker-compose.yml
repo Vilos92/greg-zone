@@ -1,6 +1,10 @@
 services:
   tailscale:
-    image: tailscale/tailscale:latest
+    # TEMPORARY pin. 1.106 adds the hybrid post-quantum (ML-KEM-768) WireGuard
+    # handshake, and Tailscale lists it as stable, but Docker Hub's `latest` and
+    # `stable` tags still pointed at 1.104.7 on 2026-12-16. Return all three
+    # Tailscale services to `latest` once that tag reaches 1.106 or newer.
+    image: tailscale/tailscale:v1.106
     container_name: tailscale
     hostname: greg-zone
     restart: unless-stopped
@@ -85,7 +89,8 @@ services:
   # Tailscale container for exit node routing (e.g., Mullvad VPN)
   # Transmission routes all traffic through this exit node
   tailscale-exit-node:
-    image: tailscale/tailscale:latest
+    # Pinned with `tailscale` above. Change all three together.
+    image: tailscale/tailscale:v1.106
     container_name: tailscale-exit-node
     hostname: greg-zone-exit-node
     restart: unless-stopped
@@ -124,7 +129,8 @@ services:
   # allows only this home's public IP, so a device away from home picks
   # `typerion-staging` as its exit node to reach them.
   typerion-staging:
-    image: tailscale/tailscale:latest
+    # Pinned with `tailscale` above. Change all three together.
+    image: tailscale/tailscale:v1.106
     container_name: typerion-staging
     hostname: typerion-staging
     restart: unless-stopped
