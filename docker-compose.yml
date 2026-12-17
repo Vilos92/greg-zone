@@ -628,11 +628,13 @@ services:
     restart: unless-stopped
     volumes:
       - /:/rootfs:ro
-      - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # cAdvisor's Docker factory also dials containerd. On Docker Desktop,
+      # /run is the VM's /run, while /var/run is the macOS host's.
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
     privileged: true
     devices:
       - /dev/kmsg
