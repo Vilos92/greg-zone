@@ -1,0 +1,4 @@
+# Copy to kiwix-users.caddy. One line per user: <username> <bcrypt hash>
+# Make a hash with: docker run --rm -it caddy:2-alpine caddy hash-password
+greg <bcrypt_hash>
+friend <bcrypt_hash>

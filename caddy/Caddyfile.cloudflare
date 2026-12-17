@@ -1,0 +1,137 @@
+# Public reverse proxy behind the Cloudflare tunnel (container caddy-cloudflared).
+# cloudflared terminates TLS and forwards plain HTTP, so Caddy never serves HTTPS.
+{
+	auto_https off
+	# Config changes ship by recreating the container, so the admin API stays closed.
+	admin off
+	persist_config off
+
+	servers {
+		# Only cloudflared, on the cloudflare Docker network, reaches this
+		# listener. Its CF-Connecting-IP header is therefore the real client.
+		trusted_proxies static 172.19.0.0/24
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+# JSON access log on stdout. Promtail ships it to Loki, where
+# services_alert_monitor.py and Hermes' gregzone-stats.py read it.
+(access_log) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			# Response headers triple the line size and nothing reads them.
+			fields {
+				resp_headers delete
+			}
+		}
+	}
+}
+
+# Cloudflare's headers mean something only when cloudflared sent them. The
+# published host port also reaches this listener, and copyparty trusts
+# CF-Connecting-IP from this proxy, so drop them from any other source.
+(strip_untrusted_cf_headers) {
+	@not_cloudflared not remote_ip 172.19.0.0/24
+	request_header @not_cloudflared -CF-Connecting-IP
+	request_header @not_cloudflared -CF-IPCountry
+	request_header @not_cloudflared -CF-Ray
+}
+
+# A served Disallow is the only answer that makes a well-behaved crawler stop.
+# RFC 9309 reads a 4xx robots.txt as "no rules, crawl freely" and an
+# unreachable one as "retry later, forever". Never answer this path with 401,
+# 403 or a closed connection, and keep it ahead of the bot block and any auth.
+(robots_disallow) {
+	handle /robots.txt {
+		header Content-Type text/plain
+		respond <<TXT
+			User-agent: *
+			Disallow: /
+
+			TXT 200
+	}
+}
+
+# Crawlers that ignore robots.txt get a 403. The generic words cover the named
+# crawlers too: bingbot, googlebot, duckduckbot, exabot and facebot contain
+# "bot", and baiduspider contains "spider".
+(bot_block) {
+	@bot header_regexp User-Agent (?i)(bot|crawler|spider|scraper|slurp|yandex|sogou|ia_archiver)
+	handle @bot {
+		respond 403
+	}
+}
+
+# Headers the upstreams saw under nginx. X-Forwarded-For carries only the
+# client address Cloudflare reported, never a client-supplied chain.
+(upstream_headers) {
+	header_up X-Real-IP {remote_host}
+	header_up X-Forwarded-For {client_ip}
+	header_up X-Forwarded-Proto https
+}
+
+http://copyparty.greglinscheid.com {
+	import access_log
+	import strip_untrusted_cf_headers
+	import robots_disallow
+	import bot_block
+
+	handle {
+		encode gzip
+		reverse_proxy copyparty:3923 {
+			import upstream_headers
+			# Stream uploads and downloads straight through, unbuffered.
+			flush_interval -1
+		}
+	}
+}
+
+http://kiwix.greglinscheid.com {
+	import access_log
+	import strip_untrusted_cf_headers
+	import robots_disallow
+	import bot_block
+
+	handle {
+		basic_auth bcrypt "Kiwix Access - Private Content" {
+			import /etc/caddy/auth/kiwix-users.caddy
+		}
+		encode gzip
+		reverse_proxy kiwix:8080 {
+			import upstream_headers
+		}
+	}
+}
+
+# Woodpecker CI, webhook ingress only. The UI lives on Tailscale
+# (greg-zone:9011). The public hostname exists solely so GitHub can deliver
+# webhooks, so every other path is refused.
+http://woodpecker.greglinscheid.com {
+	import access_log
+	import strip_untrusted_cf_headers
+	import robots_disallow
+
+	handle /api/hook {
+		reverse_proxy woodpecker-server:8000 {
+			import upstream_headers
+		}
+	}
+
+	# A 404 ends the sitemap probe. A closed connection reads as a network
+	# failure and gets retried indefinitely.
+	handle /sitemap.xml {
+		respond 404
+	}
+
+	handle {
+		abort
+	}
+}
+
+# Any other hostname: close the connection without a response.
+http:// {
+	import access_log
+	abort
+}
