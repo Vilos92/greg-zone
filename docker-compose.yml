@@ -86,11 +86,6 @@ services:
     networks:
       cloudflare:
         ipv4_address: 172.19.0.10
-        # The tunnel's ingress rules live in the Cloudflare dashboard and still
-        # send traffic to http://nginx-cloudflared:80. Remove this alias once
-        # they name caddy-cloudflared.
-        aliases:
-          - nginx-cloudflared
 
   # Tailscale container for exit node routing (e.g., Mullvad VPN)
   # Transmission routes all traffic through this exit node
