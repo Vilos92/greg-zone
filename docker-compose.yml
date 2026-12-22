@@ -59,7 +59,10 @@ services:
         max-size: '10m'
         max-file: '3'
     networks:
-      - cloudflare
+      cloudflare:
+        # Fixed because caddy/Caddyfile.cloudflare trusts CF-Connecting-IP from
+        # this one address. Change both together.
+        ipv4_address: 172.19.0.11
 
   # Public reverse proxy behind the Cloudflare tunnel.
   caddy-cloudflared:

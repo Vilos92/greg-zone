@@ -7,9 +7,10 @@
 	persist_config off
 
 	servers {
-		# Only cloudflared, on the cloudflare Docker network, reaches this
-		# listener. Its CF-Connecting-IP header is therefore the real client.
-		trusted_proxies static 172.19.0.0/24
+		# cloudflared has a fixed address in docker-compose.yml. Other
+		# containers share the cloudflare network, so trust that one address
+		# and not the subnet. Its CF-Connecting-IP header is the real client.
+		trusted_proxies static 172.19.0.11/32
 		client_ip_headers CF-Connecting-IP
 	}
 }
@@ -30,10 +31,11 @@
 }
 
 # Cloudflare's headers mean something only when cloudflared sent them. The
-# published host port also reaches this listener, and copyparty trusts
-# CF-Connecting-IP from this proxy, so drop them from any other source.
+# published host port and the other containers on the network also reach this
+# listener, and copyparty trusts CF-Connecting-IP from this proxy, so drop
+# them from any other source.
 (strip_untrusted_cf_headers) {
-	@not_cloudflared not remote_ip 172.19.0.0/24
+	@not_cloudflared not remote_ip 172.19.0.11/32
 	request_header @not_cloudflared -CF-Connecting-IP
 	request_header @not_cloudflared -CF-IPCountry
 	request_header @not_cloudflared -CF-Ray
