@@ -41,6 +41,14 @@ print_header() {
     echo -e "${PURPLE}================================${NC}"
 }
 
+# Kiwix basic auth users for the public Caddy proxy
+KIWIX_USERS_FILE="caddy/auth/kiwix-users.caddy"
+
+# Print the value .env assigns to a variable, or nothing when it is unset.
+env_value() {
+    sed -n "s/^$1=//p" .env | tail -n 1
+}
+
 # Function to check prerequisites
 check_prerequisites() {
     print_header "Checking Prerequisites"
@@ -58,11 +66,11 @@ check_prerequisites() {
         exit 1
     fi
     
-    # Source .env file to check for required variables
-    set -a
-    source .env
-    set +a
-    
+    # Read the required variables without sourcing .env. Compose accepts
+    # unquoted values with spaces, which the shell would run as commands.
+    COPYPARTY_CLOUDFLARED_TOKEN="$(env_value COPYPARTY_CLOUDFLARED_TOKEN)"
+    WOODPECKER_GITHUB_CLIENT="$(env_value WOODPECKER_GITHUB_CLIENT)"
+
     if [ -z "$COPYPARTY_CLOUDFLARED_TOKEN" ] || [ "$COPYPARTY_CLOUDFLARED_TOKEN" = "your_token_here" ]; then
         print_error "COPYPARTY_CLOUDFLARED_TOKEN is not set in .env file"
         print_error "Please set it to your actual Cloudflare tunnel token"
@@ -74,6 +82,15 @@ check_prerequisites() {
         print_warning "Woodpecker will start but GitHub login will fail until the OAuth app credentials are set"
     fi
     
+    # caddy-cloudflared imports this git-ignored file. Without it Caddy cannot
+    # load its config, and every public site goes down.
+    if [ ! -s "$KIWIX_USERS_FILE" ]; then
+        print_error "$KIWIX_USERS_FILE is missing or empty"
+        print_error "Copy $KIWIX_USERS_FILE.example to it and add one bcrypt hash per user"
+        print_error "Make a hash with: docker run --rm -it caddy:2-alpine caddy hash-password"
+        exit 1
+    fi
+
     # Check external dependencies
     if [ ! -d "/Volumes/T7" ]; then
         print_error "/Volumes/T7 directory does not exist"

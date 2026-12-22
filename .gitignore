@@ -8,5 +8,3 @@ copyparty/copyparty.conf
 caddy/auth/*
 !caddy/auth/kiwix-users.caddy.example
 
-# The old nginx login file may still be on disk
-nginx/auth/.htpasswd

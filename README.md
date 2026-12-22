@@ -56,6 +56,7 @@ its Grafana dashboard stays empty.
   - `/Volumes/T7/Vaults` - Main data vaults (required for copyparty, kiwix).
   - `/Volumes/Wokyis M.2 SSD - Storage/Vaults` - GregZone Vault, Hobby Vault, Cloud Vault (required for copyparty, freshrss, transmission, minecraft).
 - Environment variables in `.env` file (see AGENTS.md for full list).
+- Kiwix logins in `caddy/auth/kiwix-users.caddy`, which git ignores. Copy `caddy/auth/kiwix-users.caddy.example` and add one bcrypt hash per user, made with `docker run --rm -it caddy:2-alpine caddy hash-password`. The public proxy cannot start without this file, so `up` and `update` stop when it is missing.
 - Tailscale for private network access.
 
 ## Available Commands
