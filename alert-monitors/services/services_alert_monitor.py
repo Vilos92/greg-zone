@@ -8,8 +8,8 @@ container rather than a listed few.
 
 Currently checks:
   - copyparty: user activity
-  - nginx-cloudflared / nginx-tailscale: requests from a new IP
-  - nginx-*: 4xx and 5xx responses
+  - caddy-cloudflared / caddy-tailscale: requests from a new IP
+  - caddy-*: 4xx and 5xx responses, and connections Caddy closed without answering
 
 There are deliberately no kiwix or transmission checks here. An earlier version of
 this docstring claimed them, which made the gap invisible.
@@ -26,7 +26,7 @@ import logging
 
 from shared.base_alert_monitor import BaseAlertMonitor
 from redis_utils import AlertMonitorRedis
-from shared.utils import format_nginx_timestamp
+from shared.access_log import CONNECTION_ABORTED_STATUS, parse_access_log
 
 # Configure logging
 logging.basicConfig(
@@ -36,13 +36,59 @@ logger = logging.getLogger(__name__)
 
 # Fetching these is how a well-behaved crawler asks for the rules, not access
 # to any service. Crawlers rotate IPs, so without this every visit fires a
-# new-IP alert no matter which status nginx answers with.
+# new-IP alert no matter which status Caddy answers with.
 CRAWLER_PROTOCOL_PATHS = frozenset({"/robots.txt", "/sitemap.xml"})
 
-# Statuses nginx answers with when it refuses a request at the edge, before it
-# reaches a service: 403 from the bot block, 444 from the woodpecker vhost's
-# catch-all. Neither is access, and both come from IP-rotating crawlers.
-EDGE_REJECT_STATUSES = frozenset({"403", "444"})
+# Statuses Caddy logs when it refuses a request at the edge, before it reaches
+# a service: 403 from the bot block, and a closed connection from the
+# woodpecker vhost's catch-all. Neither is access, and both come from
+# IP-rotating crawlers.
+EDGE_REJECT_STATUSES = frozenset({"403", CONNECTION_ABORTED_STATUS})
+
+# The two reverse proxies, by container name. These also prefix the known-IP
+# keys in Redis, and webhook-mux routes on the shared "caddy" prefix.
+CLOUDFLARE_PROXY = "caddy-cloudflared"
+TAILSCALE_PROXY = "caddy-tailscale"
+
+# Selects access log entries and leaves out Caddy's own runtime messages. The
+# job label matters: without it a query also matches any other promtail job
+# that ships the same container.
+ACCESS_LOG_FILTER = '|= "http.log.access"'
+
+PUBLIC_SERVICE_NAMES = {
+    "copyparty.greglinscheid.com": "📁 Copyparty (Public)",
+    "kiwix.greglinscheid.com": "📚 Kiwix (Public)",
+    "woodpecker.greglinscheid.com": "🪶 Woodpecker webhook (Public)",
+}
+
+# Mirrors the site addresses in caddy/Caddyfile.tailscale.
+TAILSCALE_SERVICE_NAMES = {
+    "80": "🏯 Landing page (Tailscale)",
+    "9001": "📁 Copyparty (Tailscale)",
+    "9002": "📰 FreshRSS (Tailscale)",
+    "9003": "📚 Kiwix (Tailscale)",
+    "9004": "🧲 Transmission (Tailscale)",
+    "9005": "📊 Prometheus (Tailscale)",
+    "9006": "📈 Grafana (Tailscale)",
+    "9007": "📊 cAdvisor (Tailscale)",
+    "9008": "🚪 Exit node UI (Tailscale)",
+    "9009": "🔎 Prowlarr (Tailscale)",
+    "9010": "🤖 Hermes (Tailscale)",
+    "9011": "🪶 Woodpecker (Tailscale)",
+    "8084": "🧰 Redis Commander (Tailscale)",
+}
+
+
+def describe_status(status: str) -> str:
+    """Status as an alert shows it. Caddy's bare 0 would not tell a reader much."""
+    if status == CONNECTION_ABORTED_STATUS:
+        return "connection closed, no response"
+    return status
+
+
+def is_failed_request(status: str) -> bool:
+    """True for a 4xx or 5xx response, or a connection Caddy closed unanswered."""
+    return status.startswith(("4", "5")) or status == CONNECTION_ABORTED_STATUS
 
 
 def is_crawler_protocol_request(match_data: Dict[str, Any]) -> bool:
@@ -52,7 +98,7 @@ def is_crawler_protocol_request(match_data: Dict[str, Any]) -> bool:
 
 
 class ServicesAlertMonitor(BaseAlertMonitor):
-    """Alert monitor for services: nginx, copyparty, freshrss, kiwix, transmission."""
+    """Alert monitor for services: the Caddy reverse proxies and copyparty."""
 
     def __init__(self):
         """Initialize the services alert monitor with service-specific configurations."""
@@ -70,26 +116,24 @@ class ServicesAlertMonitor(BaseAlertMonitor):
                 "track_state": True,
                 "cooldown_seconds": 3600,  # Only alert if user hasn't been active for 1+ hours
             },
-            # Nginx Cloudflare - New IP detection
+            # Public proxy: new IP detection
             {
-                "name": "nginx_cloudflare_new_ip",
-                "service": "nginx-cloudflared",
-                "query": '{container_name="nginx-cloudflared"} |~ "GET|POST|PUT|DELETE"',
-                "pattern": r'^(?P<remote_addr>\S+) - (?P<remote_user>\S+) \[(?P<time_local>[^\]]+)\] "(?P<method>\S+) (?P<request_uri>\S+) (?P<protocol>\S+)" (?P<status>\d+) (?P<body_bytes_sent>\d+) "(?P<http_referer>[^"]*)" "(?P<http_user_agent>[^"]*)" host="(?P<host>[^"]*)" cf_ip="(?P<cf_connecting_ip>[^"]*)" cf_country="(?P<cf_country>[^"]*)" cf_ray="(?P<cf_ray>[^"]*)" real_ip="(?P<real_ip>[^"]*)" forwarded_for="(?P<forwarded_for>[^"]*)"',
+                "name": "caddy_cloudflare_new_ip",
+                "service": CLOUDFLARE_PROXY,
+                "query": f'{{job="docker", container_name="{CLOUDFLARE_PROXY}"}} {ACCESS_LOG_FILTER}',
                 "alert_type": "new_ip_access",
                 "discord_title": "",
                 "discord_message": "🌍 **New IP Access**\n\n**📍 Service:** {service_name}\n**🔗 IP Address:** `{client_ip}`\n**📍 Location:** {location}\n**🕐 Time:** {formatted_time}\n\n**🎯 Request Details:**\n• **Method:** {method}\n• **Path:** `{request_uri}`\n• **Status:** {status}\n• **Size:** {body_bytes_sent} bytes\n• **Protocol:** {protocol}\n\n**💻 Device Info:**\n```{http_user_agent}```\n\n**🔗 Referrer:** {http_referer}\n**☁️ Cloudflare Ray ID:** {cf_ray}",
                 "color": 0xFF9900,
                 "track_state": True,
                 "cooldown_seconds": 3600,  # 1 hour cooldown for same IP
-                "ip_field": "forwarded_for",
+                "ip_field": "client_ip",
             },
-            # Nginx Tailscale - New IP detection
+            # Tailnet proxy: new IP detection
             {
-                "name": "nginx_tailscale_new_ip",
-                "service": "nginx-tailscale",
-                "query": '{container_name="nginx-tailscale"} |~ "GET|POST|PUT|DELETE"',
-                "pattern": r'^(?P<remote_addr>\S+) - (?P<remote_user>\S+) \[(?P<time_local>[^\]]+)\] "(?P<method>\S+) (?P<request_uri>\S+) (?P<protocol>\S+)" (?P<status>\d+) (?P<body_bytes_sent>\d+) "(?P<http_referer>[^"]*)" "(?P<http_user_agent>[^"]*)" host="(?P<host>[^"]*)"',
+                "name": "caddy_tailscale_new_ip",
+                "service": TAILSCALE_PROXY,
+                "query": f'{{job="docker", container_name="{TAILSCALE_PROXY}"}} {ACCESS_LOG_FILTER}',
                 "alert_type": "new_ip_access",
                 "discord_title": "",
                 "discord_message": "🔒 **New IP Access via Tailscale**\n\n**📍 Service:** {service_name}\n**🔗 IP Address:** `{remote_addr}`\n**🕐 Time:** {formatted_time}\n\n**🎯 Request Details:**\n• **Method:** {method}\n• **Path:** `{request_uri}`\n• **Status:** {status}\n• **Size:** {body_bytes_sent} bytes\n• **Protocol:** {protocol}\n\n**💻 Device Info:**\n```{http_user_agent}```\n\n**🔗 Referrer:** {http_referer}",
@@ -100,17 +144,17 @@ class ServicesAlertMonitor(BaseAlertMonitor):
             },
             # Suspicious activity detection (multiple failed requests)
             {
-                "name": "nginx_suspicious_activity",
-                "service": "nginx-suspicious",
-                "query": '{container_name=~"nginx-.*"} |~ "4[0-9][0-9]|5[0-9][0-9]"',
-                "pattern": r'^(?P<remote_addr>\S+) - (?P<remote_user>\S+) \[(?P<time_local>[^\]]+)\] "(?P<method>\S+) (?P<request_uri>\S+) (?P<protocol>\S+)" (?P<status>\d+) (?P<body_bytes_sent>\d+) "(?P<http_referer>[^"]*)" "(?P<http_user_agent>[^"]*)" host="[^"]*" cf_ip="[^"]*" cf_country="[^"]*" cf_ray="[^"]*" real_ip="[^"]*" forwarded_for="[^"]*" health_check="(?P<health_check>[^"]*)"',
+                "name": "caddy_suspicious_activity",
+                "service": "caddy-suspicious",
+                # Status 0 is a connection Caddy closed without answering.
+                "query": f'{{job="docker", container_name=~"caddy-.*"}} {ACCESS_LOG_FILTER} | json status | status == 0 or status >= 400',
                 "alert_type": "suspicious_activity",
                 "discord_title": "",
                 "discord_message": "⚠️ **Suspicious Activity Detected**\n\n**🚨 IP Address:** `{remote_addr}`\n**🌍 Location:** {location}\n**🕐 Time:** {formatted_time}\n**🌐 Source:** {container_name}\n\n**🎯 Failed Request:**\n• **Method:** {method}\n• **Path:** `{request_uri}`\n• **Status:** {status} ❌\n• **Size:** {body_bytes_sent} bytes\n• **Protocol:** {protocol}\n\n**💻 Device Info:**\n```{http_user_agent}```\n\n**🔗 Referrer:** {http_referer}\n\n**🔐 Health Check Status:** {health_check_status}\n\n**⚠️ Multiple failed requests detected from this IP!**",
                 "color": 0xFF0000,
                 "track_state": False,
                 "cooldown_seconds": 1800,  # 30 minutes cooldown
-                "ip_field": "remote_addr",
+                "ip_field": "client_ip",
                 "threshold": 5,  # Alert if 5+ failed requests in time window
             },
         ]
@@ -245,7 +289,6 @@ class ServicesAlertMonitor(BaseAlertMonitor):
         self, config: Dict[str, Any], logs: List[Dict]
     ):
         """Process suspicious activity alerts (multiple failed requests)."""
-        pattern = re.compile(config["pattern"])
         ip_field = config.get("ip_field", "remote_addr")
         threshold = config.get("threshold", 5)
         cooldown_seconds = config.get("cooldown_seconds", 1800)
@@ -256,17 +299,12 @@ class ServicesAlertMonitor(BaseAlertMonitor):
         ip_last_failed_request = {}
 
         for log in logs:
-            match = pattern.search(log["message"])
-            if match:
-                match_data = match.groupdict()
+            match_data = parse_access_log(log["message"])
+            if match_data:
                 ip_address = match_data.get(ip_field)
                 status = match_data.get("status", "200")
 
-                if (
-                    not ip_address
-                    or ip_address == "-"
-                    or not status.startswith(("4", "5"))
-                ):
+                if not ip_address or ip_address == "-" or not is_failed_request(status):
                     continue
 
                 # Skip legitimate health check requests
@@ -275,7 +313,7 @@ class ServicesAlertMonitor(BaseAlertMonitor):
 
                 # A crawler polling robots.txt/sitemap.xml isn't probing us.
                 # Other refused paths still count, so scanners hammering the
-                # woodpecker vhost for 444s are still caught.
+                # woodpecker vhost for closed connections are still caught.
                 if is_crawler_protocol_request(match_data):
                     continue
 
@@ -297,7 +335,7 @@ class ServicesAlertMonitor(BaseAlertMonitor):
 
                 # Extract container name from log labels
                 container_name = log.get("labels", {}).get(
-                    "container_name", "nginx-unknown"
+                    "container_name", "caddy-unknown"
                 )
                 match_data["container_name"] = container_name
 
@@ -327,15 +365,13 @@ class ServicesAlertMonitor(BaseAlertMonitor):
 
     def process_new_ip_alert(self, config: Dict[str, Any], logs: List[Dict]):
         """Process new IP access alerts."""
-        pattern = re.compile(config["pattern"])
         ip_field = config.get("ip_field", "remote_addr")
         cooldown_seconds = config.get("cooldown_seconds", 3600)
         current_time = datetime.now()
 
         for log in logs:
-            match = pattern.search(log["message"])
-            if match:
-                match_data = match.groupdict()
+            match_data = parse_access_log(log["message"])
+            if match_data:
                 ip_address = match_data.get(ip_field)
 
                 if not ip_address or ip_address == "-":
@@ -352,14 +388,14 @@ class ServicesAlertMonitor(BaseAlertMonitor):
                 ):
                     continue
 
-                # Edge-rejected traffic doesn't count as access: nginx refuses
+                # Edge-rejected traffic doesn't count as access: Caddy refuses
                 # these before they reach a service, and crawlers rotate IPs so
                 # each visit fired a new-IP alert. No Redis entry either, so a
                 # later successful request from the same IP still alerts.
                 # Repeated failures from one IP are covered by the
                 # suspicious-activity rule.
                 if (
-                    config["service"] == "nginx-cloudflared"
+                    config["service"] == CLOUDFLARE_PROXY
                     and match_data.get("status") in EDGE_REJECT_STATUSES
                 ):
                     continue
@@ -390,7 +426,7 @@ class ServicesAlertMonitor(BaseAlertMonitor):
                         self.ip_alert_cooldown[ip_key] = current_time
 
                 # Update last seen time and get country (skip geolocation for Tailscale)
-                if config["service"] == "nginx-tailscale":
+                if config["service"] == TAILSCALE_PROXY:
                     # Skip geolocation for Tailscale IPs (private network)
                     country = "Tailscale"
                 else:
@@ -457,14 +493,12 @@ class ServicesAlertMonitor(BaseAlertMonitor):
             discord_message = config["discord_message"].format(
                 remote_addr=ip_address,
                 location=location,
-                formatted_time=format_nginx_timestamp(
-                    last_request_data.get("time_local", "Recent")
-                ),
+                formatted_time=last_request_data.get("formatted_time", "Recent"),
                 remote_user=last_request_data.get("remote_user", "-"),
-                container_name=last_request_data.get("container_name", "nginx-unknown"),
+                container_name=last_request_data.get("container_name", "caddy-unknown"),
                 method=last_request_data.get("method", "Multiple"),
                 request_uri=last_request_data.get("request_uri", "Various paths"),
-                status=last_request_data.get("status", "4xx/5xx"),
+                status=describe_status(last_request_data.get("status", "4xx/5xx")),
                 body_bytes_sent=last_request_data.get("body_bytes_sent", "0"),
                 http_referer=last_request_data.get("http_referer", "-"),
                 http_user_agent=last_request_data.get("http_user_agent", "Unknown"),
@@ -504,13 +538,11 @@ class ServicesAlertMonitor(BaseAlertMonitor):
     ):
         """Send alert for new IP access."""
         try:
-            # Determine service name from host header
-            host = match_data.get("host", "")
-            service_name = self.get_service_name_from_host(host)
+            service_name = self.get_service_name(match_data)
 
             # Determine client IP and location
-            if config["service"] == "nginx-cloudflared":
-                client_ip = match_data.get("forwarded_for", ip_address)
+            if config["service"] == CLOUDFLARE_PROXY:
+                client_ip = ip_address
                 cf_country = match_data.get("cf_country", "")
                 if cf_country and cf_country != "":
                     location = cf_country
@@ -527,12 +559,10 @@ class ServicesAlertMonitor(BaseAlertMonitor):
                 client_ip=client_ip,
                 remote_addr=ip_address,
                 location=location,
-                formatted_time=format_nginx_timestamp(
-                    match_data.get("time_local", "Recent")
-                ),
+                formatted_time=match_data.get("formatted_time", "Recent"),
                 method=match_data.get("method", "Unknown"),
                 request_uri=match_data.get("request_uri", "Unknown"),
-                status=match_data.get("status", "Unknown"),
+                status=describe_status(match_data.get("status", "Unknown")),
                 body_bytes_sent=match_data.get("body_bytes_sent", "0"),
                 protocol=match_data.get("protocol", "HTTP/1.1"),
                 http_user_agent=match_data.get("http_user_agent", "Unknown"),
@@ -643,27 +673,21 @@ class ServicesAlertMonitor(BaseAlertMonitor):
 
         return "Unknown"
 
-    def get_service_name_from_host(self, host: str) -> str:
-        """Determine service name from host header."""
-        if not host:
-            return "Unknown Service"
+    def get_service_name(self, match_data: Dict[str, str]) -> str:
+        """Name the service a request reached.
 
-        # Map hostnames to friendly service names
-        host_mapping = {
-            "copyparty.greglinscheid.com": "📁 Copyparty (Public)",
-            "freshrss.greglinscheid.com": "📰 FreshRSS (Public)",
-            "kiwix.greglinscheid.com": "📚 Kiwix (Public)",
-            "greg-zone:9000": "📊 Prometheus (Tailscale)",
-            "greg-zone:9001": "📈 Grafana (Tailscale)",
-            "greg-zone:9002": "📁 Copyparty (Tailscale)",
-            "greg-zone:9003": "📰 FreshRSS (Tailscale)",
-            "greg-zone:9004": "📚 Kiwix (Tailscale)",
-            "greg-zone:9005": "📊 Prometheus (Tailscale)",
-            "greg-zone:9006": "📈 Grafana (Tailscale)",
-            "greg-zone:9007": "📊 cAdvisor (Tailscale)",
-        }
+        Public services differ by hostname. Tailnet services all answer on the
+        same hostname and differ only by listener port.
+        """
+        host = match_data.get("host", "")
+        if host in PUBLIC_SERVICE_NAMES:
+            return PUBLIC_SERVICE_NAMES[host]
 
-        return host_mapping.get(host, f"🌐 {host}")
+        port = match_data.get("port", "")
+        if port in TAILSCALE_SERVICE_NAMES:
+            return TAILSCALE_SERVICE_NAMES[port]
+
+        return f"🌐 {host}" if host else "Unknown Service"
 
 
 if __name__ == "__main__":

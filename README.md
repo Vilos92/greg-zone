@@ -4,7 +4,7 @@ Personal infrastructure setup using Docker Compose, including:
 
 - **Services**: copyparty, FreshRSS, Kiwix, Transmission, Minecraft (profile-gated), Hermes Agent
 - **Monitoring**: Prometheus, Grafana, Loki, Promtail, Alertmanager, Node Exporter, cAdvisor, Docker Stats Exporter, MC Monitor (profile-gated)
-- **Networking**: Tailscale, Cloudflare tunnels, Nginx reverse proxies
+- **Networking**: Tailscale, Cloudflare tunnels, Caddy reverse proxies
 - **Alerting**: Custom alert monitors with Discord webhooks
 - **Supporting**: Redis, Redis Commander, Playit (profile-gated), Minecraft Backup (profile-gated)
 - **CI**: Woodpecker CI (server + agent, per-repo opt-in for any GitHub repo)
@@ -104,6 +104,7 @@ See `./docker-services.sh help` for all available commands:
 - `docker-services.sh` - Management script.
 - `alert-monitors/` - Custom alert monitoring services (services, infrastructure, minecraft monitors).
 - `alertmanager/` - Alertmanager configuration.
+- `caddy/` - Caddy reverse proxy configs (Tailscale and Cloudflare).
 - `copyparty/` - File sharing service config.
 - `discord-webhook/` - Discord webhook multiplexer service.
 - `docker-stats-exporter/` - Docker stats exporter for Prometheus.
@@ -111,6 +112,5 @@ See `./docker-services.sh help` for all available commands:
 - `loki/` - Loki log aggregation config.
 - `minecraft/` - Minecraft server and backup configuration.
 - `ci/` - Locally built images for Woodpecker pipeline steps (e.g. `bun-git`; never pushed to a registry, rebuild instructions in each Dockerfile).
-- `nginx/` - Nginx reverse proxy configs (Tailscale and Cloudflare).
 - `prometheus/` - Prometheus configuration.
 - `promtail/` - Promtail log shipping config.

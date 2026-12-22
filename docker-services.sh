@@ -262,7 +262,6 @@ show_monitoring_info() {
     echo -e "     - FreshRSS feed updates"
     echo -e "     - Kiwix wiki access"
     echo -e "     - Transmission download/upload speeds"
-    echo -e "     - Nginx request rates and response times"
     echo
     echo -e "${CYAN}🎯 Getting Started:${NC}"
     echo -e "   1. Access Grafana: http://greg-zone:9006"

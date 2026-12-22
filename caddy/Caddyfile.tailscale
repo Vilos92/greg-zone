@@ -1,0 +1,113 @@
+# Tailnet reverse proxy (container caddy-tailscale, in the tailscale container's
+# network namespace). Every service answers on the same hostname, greg-zone, and
+# differs only by port. Plain HTTP: the tailnet already encrypts the link.
+{
+	auto_https off
+	# Config changes ship by recreating the container, so the admin API stays closed.
+	admin off
+	persist_config off
+}
+
+# JSON access log on stdout. Promtail ships it to Loki, where
+# services_alert_monitor.py and Hermes' gregzone-stats.py read it. The port
+# field is the only thing that tells one service from another, since the Host
+# header may be greg-zone, an IP, or a MagicDNS name.
+(access_log) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			# Response headers triple the line size and nothing reads them.
+			fields {
+				resp_headers delete
+			}
+		}
+	}
+	log_append port {http.request.local.port}
+}
+
+# One proxied service. Caddy's defaults already pass the original Host with its
+# port, set X-Forwarded-For/-Proto/-Host, and upgrade WebSockets.
+(service) {
+	import access_log
+	encode gzip
+	reverse_proxy {args[0]} {
+		header_up X-Real-IP {remote_host}
+		{block}
+	}
+}
+
+# Landing page
+:80 {
+	import access_log
+	encode gzip
+	root * /srv
+	file_server
+}
+
+# Copyparty
+:9001 {
+	import service copyparty:3923 {
+		# Stream uploads and downloads straight through, unbuffered.
+		flush_interval -1
+	}
+}
+
+# FreshRSS
+:9002 {
+	import service freshrss:80
+}
+
+# Kiwix (no auth on the tailnet)
+:9003 {
+	import service kiwix:8080
+}
+
+# Transmission, which lives in the exit node's network namespace
+:9004 {
+	import service 100.99.46.43:9091
+}
+
+# Prometheus
+:9005 {
+	import service prometheus:9090
+}
+
+# Grafana
+:9006 {
+	import service grafana:3000
+}
+
+# cAdvisor
+:9007 {
+	import service cadvisor:8080
+}
+
+# Exit node web UI
+:9008 {
+	import service 100.99.46.43:5252
+}
+
+# Prowlarr, which shares this network namespace
+:9009 {
+	import service 127.0.0.1:9696
+}
+
+# Hermes Agent dashboard
+:9010 {
+	import service hermes:9119
+}
+
+# Woodpecker CI. The GitHub OAuth callback http://greg-zone:9011/authorize also
+# lands here.
+:9011 {
+	import service woodpecker-server:8000 {
+		# Live build logs stream over long-lived connections.
+		flush_interval -1
+	}
+}
+
+# Redis Commander
+:8084 {
+	import service infra-redis-commander:8081
+}
