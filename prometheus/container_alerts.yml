@@ -126,6 +126,28 @@ groups:
           summary: 'Loki log retention has stopped deleting'
           description: 'Loki has not completed a successful retention run in over an hour (one is attempted every 15 minutes), or has stopped reporting retention metrics altogether. Expired chunks are accumulating and loki-data will grow unbounded. Check `docker logs loki | grep "failed to apply retention"` -- a single unremovable chunk entry aborts the entire run, so one corrupt index table stops retention for every table.'
 
+      # Prometheus trims its write-ahead log (WAL) as the last step of each two-hour
+      # compaction. One corrupt WAL segment makes that step fail every time, while
+      # ingestion, queries and block writes carry on. The container stays up and
+      # healthy, no other rule here sees anything, and the WAL grows without limit.
+      # That ran from 2026-11-04 to 2026-12-26 and reached 22.6GB, about 0.77GB a day.
+      #
+      # A 6h window holds three compaction attempts. Requiring more than one failure
+      # in it rides out a single transient failure and still pages within four hours
+      # of a persistent one. Checked against the incident: the increase was 3.
+      #
+      # `name: prometheus` fills the container field in the Discord embed, as on
+      # LokiRetentionStalled.
+      - alert: PrometheusCompactionFailing
+        expr: increase(prometheus_tsdb_compactions_failed_total{job="prometheus"}[6h]) > 1
+        for: 10m
+        labels:
+          severity: warning
+          name: prometheus
+        annotations:
+          summary: 'Prometheus compaction keeps failing'
+          description: 'Prometheus has failed more than one compaction in the last 6 hours, so its write-ahead log is no longer being trimmed and prometheus-data will grow unbounded. Check `docker logs prometheus | grep "compaction failed"`. For a corrupt WAL segment: stop prometheus, delete `wal` and `chunks_head` from the greg-zone_prometheus-data volume, start it again. Blocks are untouched, so the loss is at most the two hours since the last block.'
+
       # Container OOMKilled
       - alert: ContainerOOMKilled
         expr: increase(container_oom_events_total{job="docker-stats",name!=""}[1h]) > 0
