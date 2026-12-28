@@ -890,12 +890,13 @@ services:
       - WOODPECKER_AGENT_SECRET=${WOODPECKER_AGENT_SECRET}
       - WOODPECKER_BACKEND=docker
       # Concurrent PIPELINES on this one agent, not steps: a single pipeline's
-      # step fan-out already parallelizes regardless of this value. Each
-      # scriptlancer pipeline peaks at several GB (tsgolint ~1.3 GB plus the
-      # cold vitest suite), so stacking pipelines OOM-killed lint steps inside
-      # the Docker Desktop VM (scriptlancer pipelines 607/616/617). Two keeps a
-      # push-and-PR pair moving without letting a merge train pile up the peaks.
-      - WOODPECKER_MAX_WORKFLOWS=2
+      # step fan-out already parallelizes regardless of this value. One at a
+      # time, across every repo: a pyramid pipeline uses all 8 pipeline cores
+      # for its Rust builds, and two heavy pipelines share the ~7 GB the
+      # homelab leaves free in the Docker VM (stacked scriptlancer pipelines
+      # OOM-killed lint steps, pipelines 607/616/617). Traffic is light enough
+      # that the queue costs little. Woodpecker has no per-repo limit.
+      - WOODPECKER_MAX_WORKFLOWS=1
       # Every step container of every pipeline shares these 8 of the Docker VM's
       # 12 CPUs. The other 4 stay free for the homelab containers and for Plex,
       # which transcodes on the host outside Docker. This was 0-3 while the host
@@ -906,7 +907,12 @@ services:
       # across pipelines. Content-addressed store, safe to share across repos.
       # The plain-named volume is auto-created by Docker, outside compose's
       # lifecycle.
-      - WOODPECKER_BACKEND_DOCKER_VOLUMES=woodpecker-bun-cache:/root/.bun/install/cache
+      # The sccache and Cargo registry volumes keep compiled Rust dependencies
+      # and downloaded crates between pipelines, for images that set
+      # RUSTC_WRAPPER=sccache and SCCACHE_DIR=/var/cache/sccache (pyramid's
+      # `native` step, built from ci/pyramid-rust). Both are content-addressed
+      # and lock their own writes, so sharing them across repos is safe.
+      - WOODPECKER_BACKEND_DOCKER_VOLUMES=woodpecker-bun-cache:/root/.bun/install/cache,woodpecker-sccache:/var/cache/sccache,woodpecker-cargo-registry:/usr/local/cargo/registry
     volumes:
       # Persists the agent's registration identity across recreates.
       - woodpecker-agent-config:/etc/woodpecker
