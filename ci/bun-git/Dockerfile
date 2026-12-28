@@ -18,7 +18,13 @@
 # ONE build, TWO tags — both are in use, so applying only the first leaves every
 # repo on the second failing to pull:
 #
-#   docker build -t greg-zone/bun-git:1.4.0-wt0.3.0 ci/bun-git
+#   docker build -t greg-zone/bun-git:1.5.0-wt0.3.0 ci/bun-git
+#   docker tag greg-zone/bun-git:1.5.0-wt0.3.0 greg-zone/bun-git:1.5.0
+#
+# Repos move to a new bun one at a time, so the image for an older bun stays on
+# the Mini until no `.woodpecker.yml` names it. Rebuild one with its version:
+#
+#   docker build --build-arg BUN_VERSION=1.4.0 -t greg-zone/bun-git:1.4.0-wt0.3.0 ci/bun-git
 #   docker tag greg-zone/bun-git:1.4.0-wt0.3.0 greg-zone/bun-git:1.4.0
 #
 # Repos that need the WebTransport addon pin the `-wt` tag (scriptlancer); the
@@ -51,6 +57,9 @@
 #
 # This stage retires the day upstream publishes a linux-arm64 prebuild: consumers
 # drop their copy step and `bun install` supplies the addon itself.
+# The bun the final stage starts from. A global ARG, so the final FROM can read it.
+ARG BUN_VERSION=1.5.0
+
 FROM rust:1.97.1-bookworm AS webtransport-builder
 
 ARG WEBTRANSPORT_REPO=https://github.com/vmeansdev/webtransport-bun.git
@@ -67,7 +76,7 @@ RUN test "$(dpkg --print-architecture)" = arm64 \
     && cp /src/target/release/libnative.so \
        /opt/webtransport-prebuilds/webtransport-native.linux-arm64-gnu.node
 
-FROM oven/bun:1.4.0
+FROM oven/bun:${BUN_VERSION}
 
 ARG NODE_VERSION=24.14.1
 
