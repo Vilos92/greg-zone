@@ -348,6 +348,46 @@ services:
       - infrastructure
       - tailscale
 
+  # Shelver copies finished downloads into the Plex library for Hermes, so that
+  # Hermes itself never holds a mount of the media drive. It can only add: no
+  # code path deletes, renames or replaces anything. See shelver/shelver.py.
+  # No published port. Only containers on `infrastructure` reach it, at
+  # http://shelver:8080.
+  shelver:
+    build: ./shelver
+    container_name: shelver
+    restart: unless-stopped
+    environment:
+      - TZ=America/Los_Angeles
+      - SHELVER_LOG_FILE=/state/imports.jsonl
+    volumes:
+      # Long form with `create_host_path: false` on all three. When a drive is
+      # not mounted, the container then fails to start. The short form would
+      # create the folder on the internal disk and copy into that.
+      - type: bind
+        source: '/Volumes/Wokyis M.2 SSD - Storage/Vaults/GregZone Vault/torrent/complete'
+        target: /downloads
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: '/Volumes/T7/Vaults/Local Vault/media/movies'
+        target: /library/movies
+        bind:
+          create_host_path: false
+      - type: bind
+        source: '/Volumes/T7/Vaults/Local Vault/media/shows'
+        target: /library/shows
+        bind:
+          create_host_path: false
+      - shelver-state:/state
+    logging:
+      options:
+        max-size: '10m'
+        max-file: '3'
+    networks:
+      - infrastructure
+
   # Sparkify Slack/Spotify bot. Talks to Slack over Socket Mode and to the Spotify
   # Web API, both outbound, so it needs no ports and no reverse proxy entry.
   # Runs TypeScript source directly on Bun, so a code change needs a rebuild.
@@ -908,6 +948,8 @@ networks:
 
 volumes:
   tailscale-state:
+    driver: local
+  shelver-state:
     driver: local
   tailscale-exit-node-state:
     driver: local
