@@ -1,6 +1,6 @@
 # CI step image for pyramid's `native` Woodpecker step: Rust 1.100.1 (matching
 # pyramid/crates/rust-toolchain.toml) with rustfmt, Clippy, the wasm32 target,
-# and sccache. The base is the same digest pyramid's .woodpecker.yml pinned
+# sccache, and cargo-shear. The base is the same digest pyramid's .woodpecker.yml pinned
 # before this image existed.
 #
 # sccache keeps compiled dependencies between pipelines in the agent's
@@ -11,11 +11,13 @@
 # Built natively on the Mini and never pushed to a registry. The Woodpecker
 # agent shares the host Docker daemon, so a local tag is directly usable in
 # .woodpecker.yml `image:` fields. Rebuild after a Docker image prune or when
-# the pinned Rust or sccache version changes:
+# the pinned Rust, sccache or cargo-shear version changes:
 #
-#   docker build -t greg-zone/pyramid-rust:1.100.1-sccache0.23.0 ci/pyramid-rust
+#   docker build -t greg-zone/pyramid-rust:1.100.1-sccache0.23.0-shear1.14.1 ci/pyramid-rust
 #
 # Keep the Rust half of the tag in lockstep with the channel pyramid pins.
+# cargo-shear (unused-dependency check) is baked in so the step does not
+# `cargo install` it on every run, which cost about 18 s.
 FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e
 
 ARG SCCACHE_VERSION=0.23.0
@@ -35,3 +37,9 @@ RUN test "$(dpkg --print-architecture)" = arm64 \
     && install -m 0755 "/tmp/sccache-v${SCCACHE_VERSION}-aarch64-unknown-linux-musl/sccache" /usr/local/bin/sccache \
     && rm -rf /tmp/sccache* \
     && sccache --version
+
+ARG CARGO_SHEAR_VERSION=1.14.1
+
+RUN cargo install --locked cargo-shear --version "=${CARGO_SHEAR_VERSION}" \
+    && rm -rf /usr/local/cargo/registry \
+    && cargo shear --version
