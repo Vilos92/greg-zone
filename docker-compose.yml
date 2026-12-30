@@ -891,18 +891,18 @@ services:
       - WOODPECKER_BACKEND=docker
       # Concurrent PIPELINES on this one agent, not steps: a single pipeline's
       # step fan-out already parallelizes regardless of this value. One at a
-      # time, across every repo: a pyramid pipeline uses all 8 pipeline cores
+      # time, across every repo: a pyramid pipeline uses all 10 pipeline cores
       # for its Rust builds, and two heavy pipelines share the ~7 GB the
       # homelab leaves free in the Docker VM (stacked scriptlancer pipelines
       # OOM-killed lint steps, pipelines 607/616/617). Traffic is light enough
       # that the queue costs little. Woodpecker has no per-repo limit.
       - WOODPECKER_MAX_WORKFLOWS=1
-      # Every step container of every pipeline shares these 8 of the Docker VM's
-      # 12 CPUs. The other 4 stay free for the homelab containers and for Plex,
+      # Every step container of every pipeline shares these 10 of the Docker VM's
+      # 12 CPUs. The other 2 stay free for the homelab containers and for Plex,
       # which transcodes on the host outside Docker. This was 0-3 while the host
       # also ran coding sessions (unbounded pipelines starved them, 2026-11-02).
       # That work moved to another machine on 2026-12-26.
-      - WOODPECKER_BACKEND_DOCKER_LIMIT_CPU_SET=0-7
+      - WOODPECKER_BACKEND_DOCKER_LIMIT_CPU_SET=0-9
       # Mounted into every pipeline step container so `bun install` stays warm
       # across pipelines. Content-addressed store, safe to share across repos.
       # The plain-named volume is auto-created by Docker, outside compose's
